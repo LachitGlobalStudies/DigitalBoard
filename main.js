@@ -3,24 +3,34 @@ const { app, BrowserWindow, Menu, ipcMain, desktopCapturer, session } = require(
 let win;
 
 function createWindow() {
-  win = new BrowserWindow({
+ win = new BrowserWindow({
     width: 1280,
     height: 800,
     autoHideMenuBar: true,
     webPreferences: {
       nodeIntegration: true,
       contextIsolation: false,
-      webviewTag: true
+      webviewTag: true,
+      backgroundThrottling: false // এটি অবশ্যই যোগ করবেন, নাহলে বোর্ডে লিখলে ক্লাস ডিসকানেক্ট হবে
     }
   });
 
   win.maximize();
 
-  // 1. Grant standard media permissions (Camera, Mic)
-  session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
-    return ['media', 'display-capture', 'notifications'].includes(permission);
-  });
-  session.defaultSession.setDevicePermissionHandler(() => true);
+// ১. পারমিশন চেক হ্যান্ডলার
+session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
+  return ['media', 'audioCapture', 'videoCapture', 'display-capture', 'notifications'].includes(permission);
+});
+
+// ২. পারমিশন রিকোয়েস্ট হ্যান্ডলার (একটিই রাখুন)
+session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+  const allowed = ['media', 'audioCapture', 'videoCapture', 'display-capture', 'notifications'];
+  callback(allowed.includes(permission));
+});
+
+// ৩. ডিভাইস পারমিশন হ্যান্ডলার
+session.defaultSession.setDevicePermissionHandler(() => true);
+
 
   // 2. Handle Screen Sharing (getDisplayMedia) inside the webview
   session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {

@@ -1,4 +1,4 @@
-const { ipcRenderer } = require('electron');
+const { ipcRenderer, clipboard } = require('electron');
 
 // ==========================================
 // 1. Whiteboard Core & Canvas Setup
@@ -44,7 +44,6 @@ function recordState() {
   curPage.json = canvas.toJSON(['globalCompositeOperation']);
   
   curPage.history.push(JSON.stringify(curPage.json));
-  // ২০টির বেশি হলে পুরোনো হিস্ট্রি ডিলিট করে RAM ফ্রি রাখা
   if (curPage.history.length > MAX_HISTORY_STEPS) {
     curPage.history.shift();
   }
@@ -81,19 +80,17 @@ document.getElementById('btnRedo').addEventListener('click', () => {
   }
 });
 
-
-let globalBgColor = '#ffffff'; // বর্তমান নির্বাচিত গ্লোবাল ব্যাকগ্রাউন্ড কালার
+let globalBgColor = '#ffffff';
 
 bgColorPicker.addEventListener('input', (e) => {
   const newBg = e.target.value;
   globalBgColor = newBg;
   canvas.backgroundColor = newBg;
 
-  // আগের ও পরের সব পেজের ব্যাকগ্রাউন্ড কালার একসাথে আপডেট করা
   pages.forEach((page) => {
     page.bgColor = newBg;
     if (page.json) {
-      page.json.background = newBg; // JSON ডেটার ভেতরের ব্যাকগ্রাউন্ডও আপডেট রাখা
+      page.json.background = newBg;
     }
   });
 
@@ -108,12 +105,11 @@ function toggleToolbar() {
 }
 ipcRenderer.on('toggle-toolbar-from-menu', toggleToolbar);
 
-// Custom Pen Cursor SVG (hotspot at 2, 22 = exact tip of the pen nib)
+// Custom Pen Cursor SVG
 const penCursorSvg = `url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='%23ffffff' stroke='%23000000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z'/></svg>") 2 22, auto`;
 
 function resetTools() {
   canvas.isDrawingMode = false;
-  // Reset cursor back to default crosshair so pen icon ONLY shows for Pen tool
   canvas.freeDrawingCursor = 'crosshair';
   document.querySelectorAll('.btn-group .btn').forEach(b => b.classList.remove('active'));
   document.getElementById('shapeDropdown').style.display = 'none';
@@ -128,7 +124,6 @@ document.getElementById('btnPen').addEventListener('click', function() {
   resetTools();
   this.classList.add('active');
   canvas.isDrawingMode = true;
-  // Apply pen cursor exclusively to Pen tool
   canvas.freeDrawingCursor = penCursorSvg;
   canvas.freeDrawingBrush = new fabric.PencilBrush(canvas);
   canvas.freeDrawingBrush.color = colorPicker.value;
@@ -153,22 +148,12 @@ document.getElementById('btnClearEraser').addEventListener('click', function() {
   canvas.freeDrawingBrush = lassoEraser;
 });
 
-document.getElementById('btnSelect').addEventListener('click', function() {
-  resetTools();
-  this.classList.add('active');
-});
-
-
-
-
-
 // =========================================================
 // PorterDuff (destination-out) Ink-Only Eraser Engine
 // =========================================================
 const inkBufferCanvas = document.createElement('canvas');
 const inkBufferCtx = inkBufferCanvas.getContext('2d');
 
-// Isolate drawing strokes from images/PDFs/shapes so destination-out only clears ink
 const originalRenderObjects = canvas._renderObjects.bind(canvas);
 canvas._renderObjects = function(ctx, objects) {
   const baseObjects = [];
@@ -182,10 +167,8 @@ canvas._renderObjects = function(ctx, objects) {
     }
   });
 
-  // 1. Render imported images, PDF pages, and shapes first
   originalRenderObjects(ctx, baseObjects);
 
-  // 2. Render drawing strokes & destination-out paths on an offscreen layer
   if (inkObjects.length > 0) {
     if (inkBufferCanvas.width !== ctx.canvas.width || inkBufferCanvas.height !== ctx.canvas.height) {
       inkBufferCanvas.width = ctx.canvas.width;
@@ -209,7 +192,7 @@ canvas._renderObjects = function(ctx, objects) {
 };
 
 // =========================================================
-// Lasso Area Clear Eraser (Semi-Transparent Red + Dashed Outline + destination-out)
+// Lasso Area Clear Eraser
 // =========================================================
 const ClearEraserBrush = fabric.util.createClass(fabric.BaseBrush, {
   initialize: function(canvas) {
@@ -228,7 +211,6 @@ const ClearEraserBrush = fabric.util.createClass(fabric.BaseBrush, {
     this._render();
   },
 
-  // 1. Draw semi-transparent red fill + red dashed outline from initial to final point
   _render: function() {
     const ctx = this.canvas.contextTop;
     this.canvas.clearContext(ctx);
@@ -238,12 +220,10 @@ const ClearEraserBrush = fabric.util.createClass(fabric.BaseBrush, {
     ctx.beginPath();
 
     if (this._points.length === 1) {
-      // Single point fallback circle
       const p = this._points[0];
       const r = Math.max(8, this.width / 2);
       ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
     } else {
-      // Closed polygon connecting initial point -> path -> final point -> back to initial
       ctx.moveTo(this._points[0].x, this._points[0].y);
       for (let i = 1; i < this._points.length; i++) {
         ctx.lineTo(this._points[i].x, this._points[i].y);
@@ -251,11 +231,9 @@ const ClearEraserBrush = fabric.util.createClass(fabric.BaseBrush, {
       ctx.closePath();
     }
 
-    // Semi-transparent red interior fill
     ctx.fillStyle = 'rgba(255, 80, 80, 0.25)';
     ctx.fill();
 
-    // Red dashed outline border
     ctx.strokeStyle = '#ea4335';
     ctx.lineWidth = 2;
     ctx.setLineDash([6, 4]);
@@ -264,7 +242,6 @@ const ClearEraserBrush = fabric.util.createClass(fabric.BaseBrush, {
     ctx.restore();
   },
 
-  // 2. On release, fill the enclosed polygon with destination-out on the ink layer
   onMouseUp: function(options) {
     this.canvas.clearContext(this.canvas.contextTop);
     if (!this._points.length) return false;
@@ -272,7 +249,6 @@ const ClearEraserBrush = fabric.util.createClass(fabric.BaseBrush, {
     let eraseObj;
 
     if (this._points.length < 3) {
-      // Single click/tap: erase circular area at the point
       const p = this._points[0];
       const r = Math.max(8, this.width / 2);
       eraseObj = new fabric.Circle({
@@ -285,7 +261,6 @@ const ClearEraserBrush = fabric.util.createClass(fabric.BaseBrush, {
         evented: false
       });
     } else {
-      // Enclosed Lasso Polygon: erases initial, path, final, and full enclosed area
       eraseObj = new fabric.Polygon(this._points, {
         fill: 'rgba(0,0,0,1)',
         stroke: 'rgba(0,0,0,1)',
@@ -303,8 +278,6 @@ const ClearEraserBrush = fabric.util.createClass(fabric.BaseBrush, {
   }
 });
 
-
-
 colorPicker.addEventListener('input', (e) => {
   if (canvas.isDrawingMode && !document.getElementById('btnEraser').classList.contains('active')) {
     canvas.freeDrawingBrush.color = e.target.value;
@@ -318,6 +291,7 @@ sizePicker.addEventListener('input', (e) => {
     canvas.freeDrawingBrush.width = parseInt(e.target.value, 10) * (isAnyEraser ? 4 : 1);
   }
 });
+
 // Shapes Dropdown
 const shapeDropdown = document.getElementById('shapeDropdown');
 document.getElementById('btnShapes').addEventListener('click', () => {
@@ -567,7 +541,7 @@ document.getElementById('pdfUpload').addEventListener('change', async (e) => {
           recordState();
         });
       } else {
-       const offscreenCanvas = new fabric.Canvas(null, { width: canvas.getWidth(), height: canvas.getHeight(), backgroundColor: globalBgColor });
+        const offscreenCanvas = new fabric.Canvas(null, { width: canvas.getWidth(), height: canvas.getHeight(), backgroundColor: globalBgColor });
         await new Promise((resolve) => {
           fabric.Image.fromURL(dataUrl, (img) => {
             img.scaleToWidth(canvas.getWidth() * 0.8);
@@ -623,7 +597,7 @@ function loadPage(index) {
   canvas.backgroundColor = pageBg;
   bgColorPicker.value = pageBg;
 
-if (targetPage.json) {
+  if (targetPage.json) {
     canvas.loadFromJSON(targetPage.json, () => {
       canvas.backgroundColor = globalBgColor;
       canvas.renderAll();
@@ -773,12 +747,14 @@ btnToggleClassroom.addEventListener('click', toggleClassroomView);
 btnFloatingBackToBoard.addEventListener('click', toggleClassroomView);
 ipcRenderer.on('toggle-classroom-view', toggleClassroomView);
 
-// --- WebRTC & Socket Connection ---
+// --- WebRTC & Socket Connection (Fixed Stability & Auto-Reconnect) ---
 const socket = io("https://webrtc-project-k0jx.onrender.com", {
-  transports: ["websocket", "polling"],
+  transports: ["websocket", "polling"], // Fallback polling যোগ করা হয়েছে যাতে বারবার ডিসকানেক্ট না হয়
   reconnection: true,
   reconnectionAttempts: Infinity,
-  reconnectionDelay: 1000
+  reconnectionDelay: 1000,
+  reconnectionDelayMax: 5000,
+  timeout: 60000
 });
 
 let localStream;
@@ -791,13 +767,24 @@ let isLiveStreaming = false;
 let isChatPanelOpen = false;
 let overlayTimeout;
 let activeTeacherRoomId = null;
+let keepAliveInterval = null;
+
+// Keep Render & NAT WebSocket connection alive every 15 seconds
+function startHeartbeat() {
+  if (keepAliveInterval) clearInterval(keepAliveInterval);
+  keepAliveInterval = setInterval(() => {
+    if (socket.connected && activeTeacherRoomId) {
+      socket.emit('keep-alive', { roomId: activeTeacherRoomId, role: 'teacher' });
+    }
+  }, 15000);
+}
 
 const peerConnections = {};
-const iceCandidateQueues = {}; // প্রতিটি স্টুডেন্টের জন্য আলাদা ICE Queue
+const iceCandidateQueues = {};
 const studentMicStatus = {};
 const studentNames = {};
 
-// STUN + TURN Servers (Mobile Data & Strict NAT Fix)
+// STUN + TURN Servers
 const servers = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
@@ -829,6 +816,7 @@ const camSwitchBtn = document.getElementById('camSwitchBtn');
 const mainDisplayLabel = document.getElementById('mainDisplayLabel');
 const chatPanel = document.getElementById('chatPanel');
 const masterChatBtn = document.getElementById('masterChatBtn');
+
 const participantCounter = document.getElementById('participantCounter');
 const localVideo = document.getElementById('localVideo');
 const meetingContainer = document.getElementById('meetingContainer');
@@ -844,22 +832,20 @@ const shareBtn = document.getElementById('shareBtn');
 let isAudioMuted = false;
 let isVideoStopped = false;
 
-// Overlay controls & timeout management
 function showOverlayControls() {
   const overlayControls = document.querySelector('.cam-controls-overlay');
   if (overlayControls) {
     overlayControls.style.display = 'flex';
     mainDisplayLabel.style.display = 'block';
     
-    // Soayed state check kore button display thik rakha
     if (activeSwappedStudentId) {
       studentCamSwitchBtn.style.display = 'flex';
-      btnSnapStudent.style.display = 'flex'; // <--- যোগ করুন
+      btnSnapStudent.style.display = 'flex';
       camSwitchBtn.style.display = 'none';
     } else {
       camSwitchBtn.style.display = 'flex';
       studentCamSwitchBtn.style.display = 'none';
-      btnSnapStudent.style.display = 'none'; // <--- যোগ করুন
+      btnSnapStudent.style.display = 'none';
     }
   }
   resetOverlayTimeout();
@@ -876,7 +862,6 @@ function resetOverlayTimeout() {
   }, 5000);
 }
 
-// Touch & Click Event Handlers on Main Area
 let touchTimer = null;
 localVideo.addEventListener("click", function (e) {
   if (touchTimer === null) {
@@ -934,8 +919,11 @@ localVideo.addEventListener("touchend", function (e) {
 });
 
 function updateCountUI(count) {
-  if (count !== undefined && participantCounter) {
-    participantCounter.innerText = count;
+  if (participantCounter) {
+    // Active student cards + 1 (Teacher) দিয়ে সঠিক সংখ্যা নিশ্চিত করা
+    const activeCards = document.querySelectorAll('#studentGrid .student-card').length;
+    const accurateCount = Math.max(activeCards + 1, count || 1);
+    participantCounter.innerText = activeCards + 1; 
     participantCounter.style.display = 'flex';
   }
 }
@@ -969,15 +957,32 @@ document.getElementById('createBtn').onclick = async function () {
     return alert("Server is waking up or disconnected. Please wait 5 seconds and try again.");
   }
   activeTeacherRoomId = roomId;
+
   try {
-    localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+    localStream = await navigator.mediaDevices.getUserMedia({ 
+      video: true, 
+      audio: true 
+    });
+    
   } catch (err) {
-    console.warn("Camera fallback used:", err);
+    console.warn("Camera fallback used, trying audio only:", err);
     localStream = createDummyStream();
     try {
       const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      audioStream.getAudioTracks().forEach(track => localStream.addTrack(track));
-    } catch (e) {}
+      audioStream.getAudioTracks().forEach(track => {
+        track.enabled = true;
+        localStream.addTrack(track);
+      });
+    } catch (e) {
+      alert("Microphone access failed! Please check Windows mic permissions.");
+    }
+  }
+  await populateMediaDevices();
+
+  if (localStream) {
+    localStream.getAudioTracks().forEach(track => {
+      track.enabled = !isAudioMuted;
+    });
   }
 
   localVideo.srcObject = localStream;
@@ -985,25 +990,35 @@ document.getElementById('createBtn').onclick = async function () {
 
   const joinLink = `https://webrtc-project-k0jx.onrender.com/index.html?room=${roomId}`;
   let linkDisplay = document.getElementById('shareLinkDisplay');
+  
   if (!linkDisplay) {
     linkDisplay = document.createElement('div');
     linkDisplay.id = 'shareLinkDisplay';
-    linkDisplay.style.cssText = "width: 100%; margin-top: 5px;";
-    document.querySelector('.sidebar .tools-bar .controls').appendChild(linkDisplay);
+    linkDisplay.style.cssText = "width: 100%; margin-top: 8px; position: relative; z-index: 999;";
+    
+    // Fallback to shareBtn's parent if '.sidebar .tools-bar .controls' is not found
+    const controlsContainer = document.querySelector('.sidebar .tools-bar .controls') || shareBtn.parentElement;
+    controlsContainer.appendChild(linkDisplay);
   }
+
   linkDisplay.innerHTML = `
-    <input type="text" id="copyLinkInput" value="${joinLink}" readonly style="display:none;">
-    <button id="copyLinkBtn" style="width: 100%; height: 42px; background: #2ea44f; color: white; font-weight: bold; border-radius: 6px; border: none; cursor: pointer;">📤 Share Join Link</button>
+    <button id="copyLinkBtn" type="button" style="width: 100%; height: 42px; background: #2ea44f; color: white; font-weight: bold; border-radius: 6px; border: none; cursor: pointer;">
+      📤 Share Join Link
+    </button>
   `;
 
-  document.getElementById('copyLinkBtn').onclick = () => {
-    navigator.clipboard.writeText(joinLink).then(() => {
-      document.getElementById('copyLinkBtn').innerText = "✅ Copied!";
-      setTimeout(() => { document.getElementById('copyLinkBtn').innerText = "📤 Share Join Link"; }, 2000);
-    });
-  };
+  document.getElementById('copyLinkBtn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    clipboard.writeText(joinLink); // Native Electron clipboard (reliable & instant)
+    
+    const btn = e.currentTarget;
+    btn.innerText = "✅ Copied!";
+    setTimeout(() => { btn.innerText = "📤 Share Join Link"; }, 2000);
+  });
 
   socket.emit('join-room', { roomId, role: 'teacher' });
+  startHeartbeat();
+  updateCountUI(1);
 
   welcomeScreen.classList.add('hide');
   setTimeout(() => { welcomeScreen.style.display = 'none'; }, 400);
@@ -1019,12 +1034,61 @@ document.getElementById('createBtn').onclick = async function () {
   camSwitchBtn.style.display = 'flex';
   studentCamSwitchBtn.style.display = 'none';
   masterChatBtn.style.display = 'flex';
+  document.getElementById('refreshStudentsBtn').style.display = 'flex'; // এই লাইনটি যোগ করুন
   if (participantCounter) participantCounter.style.display = 'flex';
   mainDisplayLabel.style.display = 'block';
   cameraMirror.style.display = 'flex';
   resetOverlayTimeout();
 };
 
+
+
+async function populateMediaDevices() {
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  const videoSelect = document.getElementById('cameraSelect');
+  const audioSelect = document.getElementById('micSelect');
+  if (!videoSelect || !audioSelect) return;
+
+  videoSelect.innerHTML = '';
+  audioSelect.innerHTML = '';
+
+  devices.forEach(device => {
+    const option = document.createElement('option');
+    option.value = device.deviceId;
+    if (device.kind === 'videoinput') {
+      option.text = device.label || `Camera ${videoSelect.length + 1}`;
+      videoSelect.appendChild(option);
+    } else if (device.kind === 'audioinput') {
+      option.text = device.label || `Mic ${audioSelect.length + 1}`;
+      audioSelect.appendChild(option);
+    }
+  });
+}
+
+async function switchMediaDevice(videoDeviceId, audioDeviceId) {
+  const newStream = await navigator.mediaDevices.getUserMedia({
+    video: videoDeviceId ? { deviceId: { exact: videoDeviceId } } : true,
+    audio: audioDeviceId ? { deviceId: { exact: audioDeviceId } } : true
+  });
+
+  const newVideoTrack = newStream.getVideoTracks()[0];
+  const newAudioTrack = newStream.getAudioTracks()[0];
+  if (newAudioTrack) newAudioTrack.enabled = !isAudioMuted;
+
+  for (let id in peerConnections) {
+    const senders = peerConnections[id].getSenders();
+    const vSender = senders.find(s => s.track && s.track.kind === 'video');
+    const aSender = senders.find(s => s.track && s.track.kind === 'audio');
+    if (vSender && newVideoTrack) await vSender.replaceTrack(newVideoTrack);
+    if (aSender && newAudioTrack) await aSender.replaceTrack(newAudioTrack);
+  }
+
+  if (localStream) localStream.getTracks().forEach(t => t.stop());
+  localStream = newStream;
+  if (!activeSwappedStudentId && !isBoardSharing && !isScreenSharing) {
+    localVideo.srcObject = localStream;
+  }
+}
 // ==========================================
 // 3. Real-Time Composite Canvas Sharing Engine
 // ==========================================
@@ -1037,11 +1101,9 @@ shareBoardOnlyBtn.onclick = function () {
     try {
       if (isScreenSharing) stopScreenShare();
 
-      // ১. Fabric এর Lower ও Upper ক্যানভাস দুটোই রেফারেন্স নেওয়া
       const lowerCanvas = document.getElementById('whiteboard');
       const upperCanvas = workspace.querySelector('.upper-canvas');
 
-      // ২. অফস্ক্রিন কম্পোজিট ক্যানভাস তৈরি
       if (!compositeCanvas) {
         compositeCanvas = document.createElement('canvas');
         compositeCtx = compositeCanvas.getContext('2d');
@@ -1050,21 +1112,17 @@ shareBoardOnlyBtn.onclick = function () {
       compositeCanvas.width = lowerCanvas.width;
       compositeCanvas.height = lowerCanvas.height;
 
-      // ৩. রিয়েল-টাইম ফ্রেম লুপ (প্রতি ফ্রেমে লোয়ার + লাইভ আপার ড্রয়িং মার্জ করা)
       function renderCompositeFrame() {
         if (!isBoardSharing) return;
 
-        // সাইজ পরিবর্তন হলে সিঙ্ক রাখা
         if (compositeCanvas.width !== lowerCanvas.width || compositeCanvas.height !== lowerCanvas.height) {
           compositeCanvas.width = lowerCanvas.width;
           compositeCanvas.height = lowerCanvas.height;
         }
 
-        // ক্লিয়ার করে প্রথমে লোয়ার ক্যানভাস ড্র করা
         compositeCtx.clearRect(0, 0, compositeCanvas.width, compositeCanvas.height);
         compositeCtx.drawImage(lowerCanvas, 0, 0);
 
-        // ড্রয়িং চলাকালীন আপার ক্যানভাসের লাইভ পেন মুভমেন্ট ড্র করা
         if (upperCanvas) {
           compositeCtx.drawImage(upperCanvas, 0, 0);
         }
@@ -1075,11 +1133,9 @@ shareBoardOnlyBtn.onclick = function () {
       isBoardSharing = true;
       renderCompositeFrame();
 
-      // ৪. কম্পোজিট ক্যানভাস থেকে 30 FPS লাইভ স্ট্রিম তৈরি
       boardStream = compositeCanvas.captureStream(30);
       const boardVideoTrack = boardStream.getVideoTracks()[0];
 
-      // ৫. সমস্ত কানেক্টেড স্টুডেন্টদের কাছে লাইভ ট্র্যাক প্রতিস্থাপন করা
       for (let userId in peerConnections) {
         const sender = peerConnections[userId].getSenders().find(s => s.track && s.track.kind === 'video');
         if (sender) sender.replaceTrack(boardVideoTrack);
@@ -1091,13 +1147,16 @@ shareBoardOnlyBtn.onclick = function () {
       this.innerText = "Stop Board Share ❌";
       this.style.background = "#ea4335";
 
-      // সরাসরি ক্লাসরুম হাইড করে বোর্ডে ফিরে যাওয়া
       classroomContainer.classList.remove('active');
       resizeCanvas();
 
       if (isLiveStreaming && mediaRecorder && mediaRecorder.state !== 'inactive') {
         mediaRecorder.stop();
-        mediaRecorder = new MediaRecorder(boardStream, { mimeType: 'video/webm;codecs=vp8,opus', videoBitsPerSecond: 2500000 });
+        const combinedLiveStream = new MediaStream([
+          ...boardStream.getVideoTracks(),
+          ...(localStream ? localStream.getAudioTracks() : [])
+        ]);
+        mediaRecorder = new MediaRecorder(combinedLiveStream, { mimeType: 'video/webm;codecs=vp8,opus', videoBitsPerSecond: 2500000 });
         mediaRecorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) socket.emit('stream-chunk', e.data); };
         mediaRecorder.start(1000);
       }
@@ -1114,7 +1173,6 @@ shareBoardOnlyBtn.onclick = function () {
 function stopBoardShare() {
   if (!isBoardSharing) return;
 
-  // রেন্ডার লুপ বন্ধ করা
   if (boardStreamAnimFrame) {
     cancelAnimationFrame(boardStreamAnimFrame);
     boardStreamAnimFrame = null;
@@ -1146,21 +1204,18 @@ function stopBoardShare() {
   }
 }
 
-// স্টুডেন্টের লাইভ ভিডিও ফ্রেম ক্যাপচার করে হোয়াইটবোর্ডে অবজেক্ট হিসেবে প্লেস করা
 btnSnapStudent.onclick = () => {
   if (!activeSwappedStudentId) {
     alert("Please select a student in the main display first!");
     return;
   }
 
-  // মেইন ডিসপ্লেতে সোয়াপ থাকা লাইভ ভিডিও এলিমেন্ট
   const videoEl = document.getElementById('localVideo');
   if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) {
     alert("Student video feed is not active or ready yet.");
     return;
   }
 
-  // অফস্ক্রিন মেমোরি ক্যানভাসে ফুল রেজোলিউশনে ফ্রেম রেন্ডার করা
   const tempCanvas = document.createElement('canvas');
   tempCanvas.width = videoEl.videoWidth;
   tempCanvas.height = videoEl.videoHeight;
@@ -1169,9 +1224,8 @@ btnSnapStudent.onclick = () => {
   ctx.drawImage(videoEl, 0, 0, tempCanvas.width, tempCanvas.height);
   const snapshotDataUrl = tempCanvas.toDataURL('image/png');
 
-  // Fabric.js হোয়াইটবোর্ডে অ্যাড করা
   fabric.Image.fromURL(snapshotDataUrl, (img) => {
-    img.scaleToWidth(Math.min(400, canvas.width * 0.5));
+    img.scaleToWidth(Math.min(900, canvas.width * 0.5));
     img.set({
       left: Math.max(50, (canvas.width - 400) / 2),
       top: 80,
@@ -1185,13 +1239,11 @@ btnSnapStudent.onclick = () => {
     canvas.renderAll();
     recordState();
 
-    // ক্লাসরুম বন্ধ করে স্বয়ংক্রিয়ভাবে হোয়াইটবোর্ড ক্যানভাসে ফেরত যাওয়া
     classroomContainer.classList.remove('active');
     resizeCanvas();
   });
 };
 
-// Full Screen Share
 shareBtn.onclick = async function () {
   if (!isScreenSharing) {
     try {
@@ -1240,7 +1292,6 @@ function stopScreenShare() {
   isScreenSharing = false;
 }
 
-// Audio/Video Toggle
 toggleAudioBtn.onclick = () => {
   if (!localStream) return;
   const audioTracks = localStream.getAudioTracks();
@@ -1272,12 +1323,20 @@ camSwitchBtn.onclick = async () => {
       audio: true
     });
     const videoTrack = newStream.getVideoTracks()[0];
+    const audioTrack = newStream.getAudioTracks()[0];
+    if (audioTrack) audioTrack.enabled = !isAudioMuted;
+
     for (let id in peerConnections) {
-      const sender = peerConnections[id].getSenders().find(s => s.track && s.track.kind === 'video');
-      if (sender) sender.replaceTrack(videoTrack);
+      const senders = peerConnections[id].getSenders();
+      const videoSender = senders.find(s => s.track && s.track.kind === 'video');
+      const audioSender = senders.find(s => s.track && s.track.kind === 'audio');
+      if (videoSender && videoTrack) await videoSender.replaceTrack(videoTrack);
+      if (audioSender && audioTrack) await audioSender.replaceTrack(audioTrack);
     }
+
+    if (localStream) localStream.getAudioTracks()[0]?.stop();
     localStream = newStream;
-    if (!activeSwappedStudentId) {
+    if (!activeSwappedStudentId && !isBoardSharing && !isScreenSharing) {
       localVideo.srcObject = localStream;
       localVideo.classList.toggle('mirror', currentCamFacingMode === "user");
     }
@@ -1295,8 +1354,30 @@ studentCamSwitchBtn.onclick = () => {
 };
 
 // ==========================================
-// 4. WebRTC Peer Connection & Media Sync
+// 4. WebRTC Peer Connection & Media Sync (FIXED DUPLICATES)
 // ==========================================
+function removeExistingStudentCard(userId, studentName) {
+  const existingById = document.getElementById(`card-${userId}`);
+  if (existingById) existingById.remove();
+
+  if (studentName) {
+    document.querySelectorAll('#studentGrid .student-card').forEach(card => {
+      const label = card.querySelector('.student-label');
+      if (label && label.innerText.trim().toLowerCase() === studentName.trim().toLowerCase()) {
+        const oldId = card.id.replace('card-', '');
+        if (oldId !== userId && peerConnections[oldId]) {
+          peerConnections[oldId].close();
+          delete peerConnections[oldId];
+          delete studentMicStatus[oldId];
+          delete studentNames[oldId];
+        }
+        card.remove();
+      }
+    });
+  }
+  updateCountUI();
+}
+
 function createPeerConnection(userId) {
   if (peerConnections[userId]) {
     peerConnections[userId].close();
@@ -1307,20 +1388,28 @@ function createPeerConnection(userId) {
   peerConnections[userId] = pc;
   studentMicStatus[userId] = 'muted';
 
-  // বর্তমানে যেটা শেয়ার হচ্ছে (Whiteboard / Screen / Camera) সেটাই স্টুডেন্টকে পাঠানো
-  const currentStream = isBoardSharing ? boardStream : (isScreenSharing ? screenStream : localStream);
-  if (currentStream) {
-    currentStream.getVideoTracks().forEach(track => pc.addTrack(track, currentStream));
+  const currentVideoStream = isBoardSharing ? boardStream : (isScreenSharing ? screenStream : localStream);
+
+  if (currentVideoStream) {
+    currentVideoStream.getVideoTracks().forEach(track => {
+      pc.addTrack(track, currentVideoStream);
+    });
   }
+
   if (localStream) {
-    localStream.getAudioTracks().forEach(track => pc.addTrack(track, localStream));
+    localStream.getAudioTracks().forEach(track => {
+      track.enabled = !isAudioMuted;
+      pc.addTrack(track, localStream);
+    });
   }
 
   pc.ontrack = (event) => {
-    let card = document.getElementById(`card-${userId}`);
     const displayName = studentNames[userId] || `Student (${userId.substring(0, 4)})`;
+    let card = document.getElementById(`card-${userId}`);
 
     if (!card) {
+      removeExistingStudentCard(userId, studentNames[userId]);
+
       const grid = document.getElementById('studentGrid');
       card = document.createElement('div');
       card.className = 'student-card';
@@ -1354,9 +1443,10 @@ function createPeerConnection(userId) {
       card.appendChild(label);
       card.appendChild(micBtn);
       grid.appendChild(card);
+      updateCountUI();
     } else {
       const video = card.querySelector('video');
-      if (video && video.srcObject !== event.streams[0]) {
+      if (video && event.streams[0] && video.srcObject !== event.streams[0]) {
         video.srcObject = event.streams[0];
       }
     }
@@ -1378,6 +1468,24 @@ function createPeerConnection(userId) {
     }
   };
 
+  pc.oniceconnectionstatechange = () => {
+    if (pc.iceConnectionState === 'failed') {
+      pc.restartIce();
+    } else if (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'closed') {
+      // স্টুডেন্ট ডিসকানেক্ট হয়ে গেলে পজ হয়ে থাকা কার্ড রিমুভ করা
+      setTimeout(() => {
+        if (peerConnections[userId] && (peerConnections[userId].iceConnectionState === 'disconnected' || peerConnections[userId].iceConnectionState === 'closed')) {
+          if (activeSwappedStudentId === userId) resetMainDisplay();
+          document.getElementById(`card-${userId}`)?.remove();
+          delete peerConnections[userId];
+          delete studentMicStatus[userId];
+          delete studentNames[userId];
+          updateCountUI();
+        }
+      }, 4000);
+    }
+  };
+
   return pc;
 }
 
@@ -1391,27 +1499,24 @@ async function initiateCall(pc, userId) {
   }
 }
 
-// স্টুডেন্ট জয়েন বা রিকানেক্ট করলে নতুন কল শুরু করা
+// এখানে শুধুমাত্র একটি লিসেনার রাখা হয়েছে (আগের ডুপ্লিকেট লিসেনার সরানো হয়েছে)
 socket.on('start-call-with-student', ({ studentId, name }) => {
   if (name) studentNames[studentId] = name;
 
-  // যদি এই স্টুডেন্ট আগে থেকে মেইন স্ক্রিনে সোয়াপ করা থাকে, তবে রিসেট করে নেওয়া
   if (activeSwappedStudentId === studentId) {
     resetMainDisplay();
   }
 
-  // পুরোনো কানেকশন ও কার্ড পরিষ্কার করা (Reconnect-এর ক্ষেত্রে জরুরি)
   if (peerConnections[studentId]) {
     peerConnections[studentId].close();
     delete peerConnections[studentId];
   }
-  document.getElementById(`card-${studentId}`)?.remove();
+  removeExistingStudentCard(studentId, name);
 
   const pc = createPeerConnection(studentId);
   initiateCall(pc, studentId);
 });
 
-// WebRTC Signaling (ICE Candidate Queue সহ)
 socket.on('signal', async (data) => {
   const pc = peerConnections[data.sender];
   if (!pc) return;
@@ -1420,7 +1525,6 @@ socket.on('signal', async (data) => {
     if (data.signal.answer) {
       await pc.setRemoteDescription(new RTCSessionDescription(data.signal.answer));
 
-      // Answer সেট হওয়ার আগে আসা সব ICE Candidate প্রসেস করা
       const queue = iceCandidateQueues[data.sender] || [];
       while (queue.length > 0) {
         const cand = queue.shift();
@@ -1439,15 +1543,16 @@ socket.on('signal', async (data) => {
   }
 });
 
-// Socket রিকানেক্ট হলে অটোমেটিক টিচারকে রুমে ফিরিয়ে নেওয়া
+// একটি মাত্র connect লিসেনার
 socket.on('connect', () => {
   if (activeTeacherRoomId) {
     console.log("Teacher reconnected to room:", activeTeacherRoomId);
     socket.emit('join-room', { roomId: activeTeacherRoomId, role: 'teacher' });
+    startHeartbeat();
   }
 });
 
-// YouTube Streaming Modal Handlers (index (1).html-এর বাটনের জন্য)
+// YouTube Streaming Modal Handlers
 const streamKeyModal = document.getElementById('streamKeyModal');
 const streamKeyInput = document.getElementById('streamKeyInput');
 const confirmStreamBtn = document.getElementById('confirmStreamBtn');
@@ -1515,13 +1620,11 @@ function swapStudentToMain(studentId) {
   const studentLabel = studentCard.querySelector('.student-label');
   const displayName = studentNames[studentId] || `Student (${studentId.substring(0, 4)})`;
 
-  // Jodi already ei student-i swap thake, tobe reset hobe
   if (activeSwappedStudentId === studentId) {
     resetMainDisplay();
     return;
   }
 
-  // Jodi onno kono student swap thake, age setake reset kore new take swap korbo
   if (activeSwappedStudentId && activeSwappedStudentId !== studentId) {
     resetMainDisplay();
   }
@@ -1541,9 +1644,8 @@ function swapStudentToMain(studentId) {
   if (studentLabel) studentLabel.innerText = "Teacher (You)";
   mainDisplayLabel.innerText = displayName;
 
-  // Student Camera button dekhano ebong Teacher button hide kora
   studentCamSwitchBtn.style.display = 'flex';
-  btnSnapStudent.style.display = 'flex'; // <--- যোগ করুন
+  btnSnapStudent.style.display = 'flex';
   camSwitchBtn.style.display = 'none';
   showOverlayControls();
 }
@@ -1557,7 +1659,6 @@ function resetMainDisplay() {
     const studentLabel = studentCard.querySelector('.student-label');
     const displayName = studentNames[activeSwappedStudentId] || `Student (${activeSwappedStudentId.substring(0, 4)})`;
 
-    // Stream-gulo ke thikbhabe swap-back kora
     const currentMainStream = localVideo.srcObject;
     const currentCardStream = studentVideo.srcObject;
 
@@ -1576,7 +1677,7 @@ function resetMainDisplay() {
   mainDisplayLabel.innerText = "Teacher (You)";
   camSwitchBtn.style.display = 'flex';
   studentCamSwitchBtn.style.display = 'none';
-  btnSnapStudent.style.display = 'none'; // <--- যোগ করুন
+  btnSnapStudent.style.display = 'none';
   showOverlayControls();
 }
 
@@ -1587,6 +1688,7 @@ socket.on('user-left', (userId) => {
   delete studentMicStatus[userId];
   delete studentNames[userId];
   document.getElementById(`card-${userId}`)?.remove();
+  updateCountUI();
 });
 
 // ==========================================
@@ -1596,29 +1698,27 @@ document.getElementById('muteAllBtn').onclick = () => socket.emit('mute-all-stud
 document.getElementById('unmuteAllBtn').onclick = () => socket.emit('unmute-all-students');
 
 socket.on('student-raised-hand', (data) => {
-            // Handle both object payload { studentId, name } and legacy raw ID string
-            const studentId = typeof data === 'object' ? data.studentId : data;
-            const studentName = (typeof data === 'object' && data.name) 
-                ? data.name 
-                : (studentNames[studentId] || `Student (${studentId.substring(0,4)})`);
+  const studentId = typeof data === 'object' ? data.studentId : data;
+  const studentName = (typeof data === 'object' && data.name) 
+      ? data.name 
+      : (studentNames[studentId] || `Student (${studentId.substring(0,4)})`);
 
-            // Play alert sound and display system notification
-            playHandRaiseChime();
-            showHandRaiseNotification(studentName);
+  playHandRaiseChime();
+  showHandRaiseNotification(studentName);
 
-            const btn = document.getElementById(`mic-${studentId}`);
-            const card = document.getElementById(`card-${studentId}`);
-            const grid = document.getElementById('studentGrid');
-            
-            if (btn && studentMicStatus[studentId] !== 'unmuted') { 
-                btn.innerText = "✋ Hand Raised"; 
-                btn.className = "mic-control-btn hand-raised"; 
-                if (card && grid) {
-                    grid.prepend(card); // Brings the student to the top of the teacher's list
-                }
-            }
-        });
-        
+  const btn = document.getElementById(`mic-${studentId}`);
+  const card = document.getElementById(`card-${studentId}`);
+  const grid = document.getElementById('studentGrid');
+  
+  if (btn && studentMicStatus[studentId] !== 'unmuted') { 
+      btn.innerText = "✋ Hand Raised"; 
+      btn.className = "mic-control-btn hand-raised"; 
+      if (card && grid) {
+          grid.prepend(card);
+      }
+  }
+});
+
 
 socket.on('single-student-unmuted-ui', (studentId) => {
   studentMicStatus[studentId] = 'unmuted';
@@ -1648,90 +1748,108 @@ socket.on('all-students-unmuted-ui', () => {
   }
 });
 
-             function showStudentNotification(studentName) {
-                if ("Notification" in window && Notification.permission === "granted") {
-                    new Notification("New Student Join Request 🎓", {
-                        body: `${studentName} wants to enter the class.`
-                    });
-                }
-            }
-
-        socket.on('student-join-request', ({ id, name }) => {
-            playJoinChime();
-            showStudentNotification(name);
-        });
-// --- SHARED AUDIO CONTEXT (No Memory Leak) ---
-let sharedAudioCtx = null;
-function getAudioContext() {
-    if (!sharedAudioCtx) {
-        sharedAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    }
-    if (sharedAudioCtx.state === 'suspended') {
-        sharedAudioCtx.resume();
-    }
-    return sharedAudioCtx;
+function showStudentNotification(studentName) {
+  if ("Notification" in window && Notification.permission === "granted") {
+    new Notification("New Student Join Request 🎓", {
+      body: `${studentName} wants to enter the class.`
+    });
+  }
 }
 
-// --- NOTIFICATION & SOUND FOR HAND RAISE ---
+socket.on('student-join-request', ({ id, name }) => {
+  playJoinChime();
+  showStudentNotification(name);
+});
+
+// --- SHARED AUDIO CONTEXT ---
+let sharedAudioCtx = null;
+function getAudioContext() {
+  if (!sharedAudioCtx) {
+    sharedAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  }
+  if (sharedAudioCtx.state === 'suspended') {
+    sharedAudioCtx.resume();
+  }
+  return sharedAudioCtx;
+}
+
 function playHandRaiseChime() {
-    try {
-        const audioCtx = getAudioContext();
-        const now = audioCtx.currentTime;
+  try {
+    const audioCtx = getAudioContext();
+    const now = audioCtx.currentTime;
 
-        const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
 
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(523.25, now);        // C5
-        osc.frequency.setValueAtTime(659.25, now + 0.12); // E5
-        osc.frequency.setValueAtTime(783.99, now + 0.24); // G5
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(523.25, now);
+    osc.frequency.setValueAtTime(659.25, now + 0.12);
+    osc.frequency.setValueAtTime(783.99, now + 0.24);
 
-        gain.gain.setValueAtTime(0.25, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+    gain.gain.setValueAtTime(0.25, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
 
-        osc.connect(gain);
-        gain.connect(audioCtx.destination);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
 
-        osc.start(now);
-        osc.stop(now + 0.5);
-    } catch (e) {
-        console.warn("Hand raise chime failed:", e);
-    }
+    osc.start(now);
+    osc.stop(now + 0.5);
+  } catch (e) {
+    console.warn("Hand raise chime failed:", e);
+  }
 }
 
 function showHandRaiseNotification(studentName) {
-    if ("Notification" in window && Notification.permission === "granted") {
-        new Notification("✋ Hand Raised!", {
-            body: `${studentName} raised their hand to ask a question.`,
-            icon: "/favicon.ico"
-        });
-    }
+  if ("Notification" in window && Notification.permission === "granted") {
+    new Notification("✋ Hand Raised!", {
+      body: `${studentName} raised their hand to ask a question.`,
+      icon: "/favicon.ico"
+    });
+  }
 }
 
-// --- NOTIFICATION & SOUND FOR STUDENT REQUESTS ---
 function playJoinChime() {
-    try {
-        const audioCtx = getAudioContext();
-        const now = audioCtx.currentTime;
+  try {
+    const audioCtx = getAudioContext();
+    const now = audioCtx.currentTime;
 
-        const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
 
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(740, now);          // F#5
-        osc.frequency.setValueAtTime(880, now + 0.12);     // A5
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(740, now);
+    osc.frequency.setValueAtTime(880, now + 0.12);
 
-        gain.gain.setValueAtTime(0.2, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
+    gain.gain.setValueAtTime(0.2, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
 
-        osc.connect(gain);
-        gain.connect(audioCtx.destination);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
 
-        osc.start(now);
-        osc.stop(now + 0.4);
-    } catch (e) {
-        console.warn("Audio chime failed:", e);
-    }
+    osc.start(now);
+    osc.stop(now + 0.4);
+  } catch (e) {
+    console.warn("Audio chime failed:", e);
+  }
+}
+//
+
+
+const refreshStudentsBtn = document.getElementById('refreshStudentsBtn');
+if (refreshStudentsBtn) {
+  refreshStudentsBtn.onclick = () => {
+    if (!activeTeacherRoomId) return;
+    socket.emit('refresh-all-students', { roomId: activeTeacherRoomId });
+    
+    // বাটন ফিডব্যাক
+    const originalText = refreshStudentsBtn.innerText;
+    refreshStudentsBtn.innerText = "Refreshing... ⏳";
+    refreshStudentsBtn.disabled = true;
+    setTimeout(() => {
+      refreshStudentsBtn.innerText = originalText;
+      refreshStudentsBtn.disabled = false;
+    }, 2500);
+  };
 }
 // ==========================================
 // 6. Realtime Sync Chat & File Sharing
@@ -1806,12 +1924,12 @@ socket.on('receive-file', (data) => appendFile(data, 'msg-other'));
 
 // Room Info & User Tracking
 socket.on('all-users', ({ users, count }) => {
-  updateCountUI(count);
   users.forEach(u => { if (u.role === 'student' && u.name) studentNames[u.id] = u.name; });
+  updateCountUI(count);
 });
 socket.on('user-joined', ({ userId, role, name, count }) => {
-  updateCountUI(count);
   if (role === 'student' && name) studentNames[userId] = name;
+  updateCountUI(count);
 });
 socket.on('room-count-update', ({ count }) => updateCountUI(count));
 
@@ -1946,7 +2064,15 @@ window.addEventListener('keydown', (e) => {
     case 'arrowleft': document.getElementById('btnPrevPage').click(); break;
   }
 });
+document.getElementById('cameraSelect')?.addEventListener('change', (e) => {
+  const micId = document.getElementById('micSelect')?.value;
+  switchMediaDevice(e.target.value, micId);
+});
 
+document.getElementById('micSelect')?.addEventListener('change', (e) => {
+  const camId = document.getElementById('cameraSelect')?.value;
+  switchMediaDevice(camId, e.target.value);
+});
 // Initial Setup
 recordState();
 updatePageUI();
