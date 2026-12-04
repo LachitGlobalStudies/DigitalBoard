@@ -124,16 +124,15 @@ input[type="file"] {
   background: #2a2d32;
   width: 100%;
   height: 100%;
-  overflow: hidden;
+  overflow-y: auto;   /* Vertical scroll চালু করবে */
+  overflow-x: hidden;
 }
 
 #workspace .canvas-container, 
 #workspace #whiteboard {
-  position: absolute !important;
+  position: relative !important;
   top: 0 !important;
   left: 0 !important;
-  width: 100% !important;
-  height: 100% !important;
 }
 
 /* Page Navigation Sidebar Drawer */

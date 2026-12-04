@@ -1,4 +1,7 @@
 const { ipcRenderer, clipboard } = require('electron');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
 
 // ==========================================
 // 1. Whiteboard Core & Canvas Setup
@@ -17,13 +20,15 @@ const canvas = new fabric.Canvas('whiteboard', {
 
 function resizeCanvas() {
   const width = workspace.clientWidth;
-  const height = workspace.clientHeight;
+  const minHeight = workspace.clientHeight;
   canvas.setWidth(width);
-  canvas.setHeight(height);
+  if (canvas.getHeight() < minHeight) {
+    canvas.setHeight(minHeight);
+  }
   if (canvas.backgroundImage) {
     const bg = canvas.backgroundImage;
     bg.scaleToWidth(width);
-    bg.scaleToHeight(height);
+    bg.scaleToHeight(canvas.getHeight());
   }
   canvas.renderAll();
 }
@@ -531,26 +536,35 @@ document.getElementById('pdfUpload').addEventListener('change', async (e) => {
       await pdfPage.render({ canvasContext: tempCanvas.getContext('2d'), viewport }).promise;
       const dataUrl = tempCanvas.toDataURL('image/png');
 
+      // PDF পেজের আসল অনুপাত অনুযায়ী ক্যানভাসের উচ্চতা বের করা
+      const targetWidth = canvas.getWidth() * 0.85;
+      const scaledHeight = (viewport.height / viewport.width) * targetWidth;
+      const requiredHeight = Math.max(workspace.clientHeight, scaledHeight + 100);
+
       if (i === 1) {
+        canvas.setHeight(requiredHeight);
+        workspace.scrollTop = 0; // একদম উপরে নিয়ে যাবে
+
         fabric.Image.fromURL(dataUrl, (img) => {
-          img.scaleToWidth(canvas.getWidth() * 0.8);
-          img.set({ left: 40, top: 40, cornerColor: '#007acc', cornerSize: 10, transparentCorners: false });
+          img.scaleToWidth(targetWidth);
+          img.set({ left: (canvas.getWidth() - targetWidth) / 2, top: 30, cornerColor: '#007acc', cornerSize: 10, transparentCorners: false });
           canvas.add(img);
           canvas.setActiveObject(img);
           canvas.renderAll();
           recordState();
         });
       } else {
-        const offscreenCanvas = new fabric.Canvas(null, { width: canvas.getWidth(), height: canvas.getHeight(), backgroundColor: globalBgColor });
+        const offscreenCanvas = new fabric.Canvas(null, { width: canvas.getWidth(), height: requiredHeight, backgroundColor: globalBgColor });
         await new Promise((resolve) => {
           fabric.Image.fromURL(dataUrl, (img) => {
-            img.scaleToWidth(canvas.getWidth() * 0.8);
-            img.set({ left: 40, top: 40, cornerColor: '#007acc', cornerSize: 10, transparentCorners: false });
+            img.scaleToWidth(targetWidth);
+            img.set({ left: (canvas.getWidth() - targetWidth) / 2, top: 30, cornerColor: '#007acc', cornerSize: 10, transparentCorners: false });
             offscreenCanvas.add(img);
             offscreenCanvas.renderAll();
 
             pages.push({
-              bgColor: '#ffffff',
+              bgColor: globalBgColor,
+              canvasHeight: requiredHeight, // পেজের উচ্চতা সেভ রাখা
               json: offscreenCanvas.toJSON(),
               thumbnail: null,
               history: [JSON.stringify(offscreenCanvas.toJSON())],
@@ -580,6 +594,7 @@ function saveCurrentPage() {
   const curPage = pages[currentPageIndex];
   curPage.bgImage = canvas.backgroundImage ? canvas.backgroundImage.toDataURL() : curPage.bgImage;
   curPage.bgColor = canvas.backgroundColor || '#ffffff';
+  curPage.canvasHeight = canvas.getHeight();
   curPage.json = canvas.toJSON(['globalCompositeOperation']);
   curPage.thumbnail = canvas.toDataURL({ format: 'png', multiplier: 0.2 });
 }
@@ -594,6 +609,8 @@ function loadPage(index) {
 
   const targetPage = pages[currentPageIndex];
   const pageBg = targetPage.bgColor || '#ffffff';
+  canvas.setHeight(targetPage.canvasHeight || workspace.clientHeight);
+  workspace.scrollTop = 0;
   canvas.backgroundColor = pageBg;
   bgColorPicker.value = pageBg;
 
@@ -961,7 +978,11 @@ document.getElementById('createBtn').onclick = async function () {
   try {
     localStream = await navigator.mediaDevices.getUserMedia({ 
       video: true, 
-      audio: true 
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      }
     });
     
   } catch (err) {
@@ -1027,6 +1048,7 @@ document.getElementById('createBtn').onclick = async function () {
   shareBoardOnlyBtn.style.display = 'flex';
   shareBtn.style.display = 'flex';
   document.getElementById('youtubeStreamBtn').style.display = 'flex';
+  document.getElementById('recordClassBtn').style.display = 'flex';
   document.getElementById('muteAllBtn').style.display = 'flex';
   document.getElementById('unmuteAllBtn').style.display = 'flex';
   toggleAudioBtn.style.display = 'flex';
@@ -1066,10 +1088,15 @@ async function populateMediaDevices() {
 }
 
 async function switchMediaDevice(videoDeviceId, audioDeviceId) {
-  const newStream = await navigator.mediaDevices.getUserMedia({
-    video: videoDeviceId ? { deviceId: { exact: videoDeviceId } } : true,
-    audio: audioDeviceId ? { deviceId: { exact: audioDeviceId } } : true
-  });
+ const newStream = await navigator.mediaDevices.getUserMedia({
+  video: videoDeviceId ? { deviceId: { exact: videoDeviceId } } : true,
+  audio: {
+    ...(audioDeviceId ? { deviceId: { exact: audioDeviceId } } : {}),
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true
+  }
+});
 
   const newVideoTrack = newStream.getVideoTracks()[0];
   const newAudioTrack = newStream.getAudioTracks()[0];
@@ -1109,22 +1136,41 @@ shareBoardOnlyBtn.onclick = function () {
         compositeCtx = compositeCanvas.getContext('2d');
       }
 
-      compositeCanvas.width = lowerCanvas.width;
-      compositeCanvas.height = lowerCanvas.height;
+      // লম্বা ক্যানভাসের বদলে শুধু স্ক্রিনে যতটুকু দেখা যাচ্ছে তার সাইজ নেওয়া
+      compositeCanvas.width = workspace.clientWidth;
+      compositeCanvas.height = workspace.clientHeight;
 
       function renderCompositeFrame() {
         if (!isBoardSharing) return;
 
-        if (compositeCanvas.width !== lowerCanvas.width || compositeCanvas.height !== lowerCanvas.height) {
-          compositeCanvas.width = lowerCanvas.width;
-          compositeCanvas.height = lowerCanvas.height;
+        const viewW = workspace.clientWidth;
+        const viewH = workspace.clientHeight;
+        const scrollX = workspace.scrollLeft || 0;
+        const scrollY = workspace.scrollTop || 0;
+
+        if (compositeCanvas.width !== viewW || compositeCanvas.height !== viewH) {
+          compositeCanvas.width = viewW;
+          compositeCanvas.height = viewH;
         }
 
-        compositeCtx.clearRect(0, 0, compositeCanvas.width, compositeCanvas.height);
-        compositeCtx.drawImage(lowerCanvas, 0, 0);
+        compositeCtx.clearRect(0, 0, viewW, viewH);
 
-        if (upperCanvas) {
-          compositeCtx.drawImage(upperCanvas, 0, 0);
+        // মূল ক্যানভাস থেকে শুধু বর্তমান scrollY অনুযায়ী দৃশ্যমান অংশটুকু কেটে নেওয়া
+        const sourceH = Math.min(viewH, lowerCanvas.height - scrollY);
+        if (sourceH > 0) {
+          compositeCtx.drawImage(
+            lowerCanvas,
+            scrollX, scrollY, viewW, sourceH, // সোর্স (স্ক্রল করা অংশ)
+            0, 0, viewW, sourceH              // আউটপুট (স্টুডেন্ট স্ক্রিন)
+          );
+
+          if (upperCanvas) {
+            compositeCtx.drawImage(
+              upperCanvas,
+              scrollX, scrollY, viewW, sourceH,
+              0, 0, viewW, sourceH
+            );
+          }
         }
 
         boardStreamAnimFrame = requestAnimationFrame(renderCompositeFrame);
@@ -1149,17 +1195,6 @@ shareBoardOnlyBtn.onclick = function () {
 
       classroomContainer.classList.remove('active');
       resizeCanvas();
-
-      if (isLiveStreaming && mediaRecorder && mediaRecorder.state !== 'inactive') {
-        mediaRecorder.stop();
-        const combinedLiveStream = new MediaStream([
-          ...boardStream.getVideoTracks(),
-          ...(localStream ? localStream.getAudioTracks() : [])
-        ]);
-        mediaRecorder = new MediaRecorder(combinedLiveStream, { mimeType: 'video/webm;codecs=vp8,opus', videoBitsPerSecond: 2500000 });
-        mediaRecorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) socket.emit('stream-chunk', e.data); };
-        mediaRecorder.start(1000);
-      }
 
     } catch (err) {
       console.error("Board share error:", err);
@@ -1195,13 +1230,6 @@ function stopBoardShare() {
     boardStream = null;
   }
   isBoardSharing = false;
-
-  if (isLiveStreaming && mediaRecorder) {
-    mediaRecorder.stop();
-    mediaRecorder = new MediaRecorder(localStream, { mimeType: 'video/webm;codecs=vp8,opus', videoBitsPerSecond: 2500000 });
-    mediaRecorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) socket.emit('stream-chunk', e.data); };
-    mediaRecorder.start(1000);
-  }
 }
 
 btnSnapStudent.onclick = () => {
@@ -1553,19 +1581,28 @@ socket.on('connect', () => {
 });
 
 // YouTube Streaming Modal Handlers
+// ==========================================
+// Direct YouTube RTMP Streaming (Local FFmpeg)
+// ==========================================
 const streamKeyModal = document.getElementById('streamKeyModal');
 const streamKeyInput = document.getElementById('streamKeyInput');
 const confirmStreamBtn = document.getElementById('confirmStreamBtn');
 const cancelStreamBtn = document.getElementById('cancelStreamBtn');
 const youtubeStreamBtn = document.getElementById('youtubeStreamBtn');
 
+let ytStreamCanvas = null;
+let ytStreamCtx = null;
+let ytStreamAnimFrame = null;
+
 if (youtubeStreamBtn) {
   youtubeStreamBtn.onclick = function () {
     if (!isLiveStreaming) {
+      if (!localStream) return alert("Start the class first before streaming!");
       streamKeyInput.value = '';
       streamKeyModal.style.display = 'flex';
     } else {
-      socket.emit('stop-youtube-stream');
+      ipcRenderer.send('stop-direct-yt-stream');
+      cleanupStreaming();
     }
   };
 }
@@ -1575,40 +1612,275 @@ if (cancelStreamBtn) {
 if (confirmStreamBtn) {
   confirmStreamBtn.onclick = () => {
     const streamKey = streamKeyInput.value.trim();
-    if (!streamKey) return alert("Stream Key is required to push media live!");
+    if (!streamKey) return alert("Stream Key is required!");
     streamKeyModal.style.display = 'none';
-    socket.emit('start-youtube-stream', { streamKey });
+    ipcRenderer.send('start-direct-yt-stream', streamKey);
   };
 }
 
-socket.on('stream-started', () => {
+let ytStreamTimer = null;
+
+ipcRenderer.on('direct-yt-started', () => {
   isLiveStreaming = true;
   youtubeStreamBtn.innerText = "Stop Stream 🛑";
   youtubeStreamBtn.style.background = "#333";
 
-  const trackingStream = isBoardSharing ? boardStream : (isScreenSharing ? screenStream : localStream);
-  mediaRecorder = new MediaRecorder(trackingStream, {
+  ytStreamCanvas = document.createElement('canvas');
+  ytStreamCanvas.width = 1280;
+  ytStreamCanvas.height = 720;
+  ytStreamCtx = ytStreamCanvas.getContext('2d');
+
+  const hiddenYtVideo = document.createElement('video');
+  hiddenYtVideo.muted = true;
+  hiddenYtVideo.autoplay = true;
+  hiddenYtVideo.playsInline = true;
+
+  let currentYtSource = null;
+
+  function renderYtFrame() {
+    if (!isLiveStreaming) return;
+
+    ytStreamCtx.fillStyle = '#000000';
+    ytStreamCtx.fillRect(0, 0, ytStreamCanvas.width, ytStreamCanvas.height);
+
+    if (isBoardSharing && compositeCanvas && compositeCanvas.width > 0 && compositeCanvas.height > 0) {
+      ytStreamCtx.drawImage(compositeCanvas, 0, 0, ytStreamCanvas.width, ytStreamCanvas.height);
+    } else {
+      const activeSource = isScreenSharing ? screenStream : localStream;
+      if (activeSource && activeSource !== currentYtSource) {
+        currentYtSource = activeSource;
+        hiddenYtVideo.srcObject = activeSource;
+        hiddenYtVideo.play().catch(() => {});
+      }
+
+      if (hiddenYtVideo.readyState >= 2) {
+        ytStreamCtx.drawImage(hiddenYtVideo, 0, 0, ytStreamCanvas.width, ytStreamCanvas.height);
+      }
+    }
+  }
+
+  // Steady 30 FPS loop prevents FFmpeg/YouTube timeout on view switches
+  ytStreamTimer = setInterval(renderYtFrame, 1000 / 30);
+
+  const canvasVideoStream = ytStreamCanvas.captureStream(30);
+  const combinedTracks = [...canvasVideoStream.getVideoTracks()];
+
+  if (localStream && localStream.getAudioTracks().length > 0) {
+    combinedTracks.push(...localStream.getAudioTracks());
+  } else {
+    const audioCtx = getAudioContext();
+    const dest = audioCtx.createMediaStreamDestination();
+    combinedTracks.push(...dest.stream.getAudioTracks());
+  }
+
+  const finalYtStream = new MediaStream(combinedTracks);
+
+  mediaRecorder = new MediaRecorder(finalYtStream, {
     mimeType: 'video/webm;codecs=vp8,opus',
     videoBitsPerSecond: 2500000
   });
-  mediaRecorder.ondataavailable = (e) => {
-    if (e.data && e.data.size > 0) socket.emit('stream-chunk', e.data);
+
+  mediaRecorder.ondataavailable = async (e) => {
+    if (e.data && e.data.size > 0 && isLiveStreaming) {
+      const arrayBuffer = await e.data.arrayBuffer();
+      ipcRenderer.send('direct-yt-chunk', arrayBuffer);
+    }
   };
+
   mediaRecorder.start(1000);
 });
 
-socket.on('stream-stopped', cleanupStreaming);
-socket.on('stream-error', (err) => { alert(err); cleanupStreaming(); });
+ipcRenderer.on('direct-yt-stopped', cleanupStreaming);
+ipcRenderer.on('direct-yt-error', (event, err) => {
+  alert("YouTube RTMP Error: " + err);
+  cleanupStreaming();
+});
 
 function cleanupStreaming() {
   isLiveStreaming = false;
+  if (ytStreamTimer) {
+    clearInterval(ytStreamTimer);
+    ytStreamTimer = null;
+  }
   if (youtubeStreamBtn) {
     youtubeStreamBtn.innerText = "Stream YouTube 🎥";
     youtubeStreamBtn.style.background = "#ff0000";
   }
-  if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop();
+  if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+    mediaRecorder.stop();
+  }
 }
 
+window.addEventListener('beforeunload', () => {
+  if (isLiveStreaming) {
+    ipcRenderer.send('stop-direct-yt-stream');
+  }
+});
+
+
+// ==========================================
+// Local PC Class Recording Engine (.webm)
+// ==========================================
+let localClassRecorder = null;
+let recordedChunks = [];
+let isLocalRecording = false;
+let recordingCanvas = null;
+let recordingCtx = null;
+let recordingAnimFrame = null;
+
+const recordClassBtn = document.getElementById('recordClassBtn');
+
+function getActiveVideoSource() {
+  if (isBoardSharing && boardStream && boardStream.getVideoTracks().length > 0) {
+    return boardStream;
+  }
+  if (isScreenSharing && screenStream && screenStream.getVideoTracks().length > 0) {
+    return screenStream;
+  }
+  return localStream;
+}
+
+if (recordClassBtn) {
+  recordClassBtn.onclick = () => {
+    if (!isLocalRecording) {
+      startLocalRecording();
+    } else {
+      stopLocalRecording();
+    }
+  };
+}
+
+function startLocalRecording() {
+  if (!localStream) {
+    alert("Start the class first before recording!");
+    return;
+  }
+
+  try {
+    recordedChunks = [];
+
+    // Dynamic canvas jate camera -> whiteboard -> screen switch korleo recording na kate
+    recordingCanvas = document.createElement('canvas');
+    recordingCanvas.width = 1280;
+    recordingCanvas.height = 720;
+    recordingCtx = recordingCanvas.getContext('2d');
+
+    const hiddenVideo = document.createElement('video');
+    hiddenVideo.muted = true;
+    hiddenVideo.autoplay = true;
+    hiddenVideo.playsInline = true;
+
+    let currentTrackedStream = null;
+
+    function drawRecordingFrame() {
+      if (!isLocalRecording) return;
+
+      const activeStream = getActiveVideoSource();
+      if (activeStream && activeStream !== currentTrackedStream) {
+        currentTrackedStream = activeStream;
+        hiddenVideo.srcObject = activeStream;
+        hiddenVideo.play().catch(() => {});
+      }
+
+      if (hiddenVideo.readyState >= 2) {
+        recordingCtx.fillStyle = '#000000';
+        recordingCtx.fillRect(0, 0, recordingCanvas.width, recordingCanvas.height);
+        recordingCtx.drawImage(hiddenVideo, 0, 0, recordingCanvas.width, recordingCanvas.height);
+      }
+
+      recordingAnimFrame = requestAnimationFrame(drawRecordingFrame);
+    }
+
+    isLocalRecording = true;
+    drawRecordingFrame();
+
+    const canvasStream = recordingCanvas.captureStream(30);
+    const tracks = [...canvasStream.getVideoTracks()];
+
+    // Teacher mic audio add kora
+    if (localStream.getAudioTracks().length > 0) {
+      tracks.push(...localStream.getAudioTracks());
+    }
+
+    const finalRecordStream = new MediaStream(tracks);
+
+    localClassRecorder = new MediaRecorder(finalRecordStream, {
+      mimeType: 'video/webm;codecs=vp8,opus',
+      videoBitsPerSecond: 2500000
+    });
+
+    localClassRecorder.ondataavailable = (event) => {
+      if (event.data && event.data.size > 0) {
+        recordedChunks.push(event.data);
+      }
+    };
+
+    localClassRecorder.onstop = saveRecordingToPC;
+
+    localClassRecorder.start(1000);
+
+    recordClassBtn.innerText = "Stop Recording ⏹️";
+    recordClassBtn.style.background = "#dc2626";
+  } catch (err) {
+    console.error("Recording start failed:", err);
+    isLocalRecording = false;
+    alert("Could not start recording: " + err.message);
+  }
+}
+
+function stopLocalRecording() {
+  if (!isLocalRecording) return;
+  isLocalRecording = false;
+
+  if (recordingAnimFrame) {
+    cancelAnimationFrame(recordingAnimFrame);
+    recordingAnimFrame = null;
+  }
+
+  if (localClassRecorder && localClassRecorder.state !== 'inactive') {
+    localClassRecorder.stop();
+  }
+
+  if (recordClassBtn) {
+    recordClassBtn.innerText = "Record Class 🔴";
+    recordClassBtn.style.background = "#d97706";
+  }
+}
+
+async function saveRecordingToPC() {
+  if (!recordedChunks.length) return;
+
+  try {
+    const blob = new Blob(recordedChunks, { type: 'video/webm' });
+    const arrayBuffer = await blob.arrayBuffer();
+    const buffer = Buffer.from(arrayBuffer);
+
+    const saveDir = path.join(os.homedir(), 'Videos', 'LachitClassRecordings');
+    if (!fs.existsSync(saveDir)) {
+      fs.mkdirSync(saveDir, { recursive: true });
+    }
+
+    const now = new Date();
+    const timestamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}-${String(now.getMinutes()).padStart(2, '0')}-${String(now.getSeconds()).padStart(2, '0')}`;
+    const roomTag = activeTeacherRoomId ? `_${activeTeacherRoomId}` : '';
+    const filePath = path.join(saveDir, `Class${roomTag}_${timestamp}.webm`);
+
+    fs.writeFileSync(filePath, buffer);
+    recordedChunks = [];
+
+    alert(`✅ Video saved successfully!\nLocation: ${filePath}`);
+  } catch (err) {
+    console.error("Failed to save recording:", err);
+    alert("❌ Video save failed: " + err.message);
+  }
+}
+
+// App close korar age recording cholle automatic save kore nebe
+window.addEventListener('beforeunload', () => {
+  if (isLocalRecording) {
+    stopLocalRecording();
+  }
+});
 // ==========================================
 // Video Swapping (Teacher & Student)
 // ==========================================

@@ -1,31 +1,35 @@
 {
   "name": "digitalboard",
   "version": "1.0.0",
-  "description": "Digital Whiteboard Desktop App",
+  "description": "Digital Whiteboard Pro & Live Classroom - Lachit Global Studies",
+  "author": "Imran Hussain",
   "main": "main.js",
-  "type": "commonjs",
   "scripts": {
     "start": "electron .",
-    "build:win": "electron-builder --win",
-    "build:linux": "electron-builder --linux deb",
-    "build:all": "electron-builder --win --linux"
+    "dist": "electron-builder --win nsis"
   },
-  "keywords": [],
-  "author": "Imran Hussain",
-  "license": "ISC",
+  "dependencies": {
+    "ffmpeg-static": "^5.2.0"
+  },
   "devDependencies": {
     "electron": "^30.5.1",
     "electron-builder": "^24.13.3"
   },
-  "dependencies": {
-    "socket.io-client": "^4.8.4"
-  },
   "build": {
-    "appId": "com.digitalboard.app",
+    "appId": "com.lachitglobalstudies.digitalboard",
     "productName": "DigitalBoard",
     "directories": {
       "output": "dist"
     },
+    "files": [
+      "**/*",
+      "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}",
+      "!**/node_modules/*/{test,__tests__,tests,powered-test,example,examples}",
+      "!dist"
+    ],
+    "asarUnpack": [
+      "node_modules/ffmpeg-static/**/*"
+    ],
     "win": {
       "target": [
         {
@@ -34,20 +38,15 @@
             "x64"
           ]
         }
-      ],
-      "cscLink": null
+      ]
     },
     "nsis": {
       "oneClick": false,
+      "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
-    },
-    "linux": {
-      "target": [
-        "deb"
-      ],
-      "category": "Graphics"
+      "createStartMenuShortcut": true,
+      "shortcutName": "DigitalBoard"
     }
   }
 }

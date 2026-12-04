@@ -1,4 +1,79 @@
 const { app, BrowserWindow, Menu, ipcMain, desktopCapturer, session } = require('electron');
+const { spawn } = require('child_process');
+const ffmpegPath = require('ffmpeg-static').replace('app.asar', 'app.asar.unpacked');
+
+let ytFfmpegProcess = null;
+
+// Start Direct YouTube RTMP Stream
+ipcMain.on('start-direct-yt-stream', (event, streamKey) => {
+  if (ytFfmpegProcess) {
+    ytFfmpegProcess.kill('SIGINT');
+    ytFfmpegProcess = null;
+  }
+
+  const rtmpUrl = `rtmp://a.rtmp.youtube.com/live2/${streamKey}`;
+
+  const ffmpegArgs = [
+    '-re',
+    '-f', 'webm',
+    '-i', 'pipe:0',                // Read WebM chunks from renderer
+    '-c:v', 'libx264',
+    '-preset', 'veryfast',         // Low CPU usage on Windows
+    '-tune', 'zerolatency',
+    '-maxrate', '2500k',
+    '-bufsize', '5000k',
+    '-pix_fmt', 'yuv420p',
+    '-g', '60',                    // Keyframe every 2 seconds at 30fps (YouTube requirement)
+    '-c:a', 'aac',
+    '-b:a', '128k',
+    '-ar', '44100',
+    '-f', 'flv',
+    rtmpUrl
+  ];
+
+  ytFfmpegProcess = spawn(ffmpegPath, ffmpegArgs);
+
+  ytFfmpegProcess.stderr.on('data', (data) => {
+    const msg = data.toString();
+    // Uncomment below to debug FFmpeg logs in terminal:
+    // console.log('[FFmpeg]:', msg);
+    if (msg.includes('Connection refused') || msg.includes('Invalid argument') || msg.includes('Error')) {
+      console.error('[FFmpeg Error]:', msg);
+    }
+  });
+
+  ytFfmpegProcess.on('close', (code) => {
+    ytFfmpegProcess = null;
+    if (!event.sender.isDestroyed()) {
+      event.sender.send('direct-yt-stopped', code);
+    }
+  });
+
+  ytFfmpegProcess.on('error', (err) => {
+    ytFfmpegProcess = null;
+    if (!event.sender.isDestroyed()) {
+      event.sender.send('direct-yt-error', err.message);
+    }
+  });
+
+  event.sender.send('direct-yt-started');
+});
+
+// Receive binary video chunks and write to FFmpeg stdin
+ipcMain.on('direct-yt-chunk', (event, arrayBuffer) => {
+  if (ytFfmpegProcess && ytFfmpegProcess.stdin.writable) {
+    ytFfmpegProcess.stdin.write(Buffer.from(arrayBuffer));
+  }
+});
+
+// Stop Stream
+ipcMain.on('stop-direct-yt-stream', () => {
+  if (ytFfmpegProcess) {
+    ytFfmpegProcess.stdin.end();
+    ytFfmpegProcess.kill('SIGINT');
+    ytFfmpegProcess = null;
+  }
+});
 
 let win;
 
